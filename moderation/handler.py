@@ -4,10 +4,11 @@ delayed message deletion, rule announcements, and detailed channel logging.
 """
 import os
 import html
+import math
+import time
 import logging
 from logging.handlers import RotatingFileHandler
 import threading
-from datetime import datetime
 from typing import Optional
 from telegram import Update, Bot, ParseMode, Message
 from telegram.ext import CallbackContext
@@ -75,6 +76,17 @@ def is_service_message(message: Message) -> bool:
     ):
         return True
     return False
+
+
+def format_wait_duration(seconds: float) -> str:
+    """Format remaining wait duration in Russian, rounded up to whole minutes."""
+    total_minutes = max(1, math.ceil(seconds / 60))
+    hours, minutes = divmod(total_minutes, 60)
+    if hours > 0 and minutes > 0:
+        return f"{hours} ч {minutes} мин"
+    if hours > 0:
+        return f"{hours} ч"
+    return f"{minutes} мин"
 
 
 class ModerationManager:
@@ -240,14 +252,21 @@ class ModerationManager:
                 recent_ads = self.storage.get_user_recent_ads(user_id)
                 
                 if len(recent_ads) >= self.config.max_active_ads_per_user:
+                    wait_secs = self.storage.get_next_slot_wait_seconds(
+                        user_id,
+                        self.config.max_active_ads_per_user
+                    )
+                    wait_str = format_wait_duration(wait_secs)
                     reason = (
                         f"Превышен лимит объявлений (максимум {self.config.max_active_ads_per_user} в сутки). "
-                        "Пожалуйста, отредактируйте ваши существующие объявления вместо создания новых."
+                        f"Следующее объявление можно опубликовать через {wait_str}. "
+                        "Удаление предыдущих сообщений не сбрасывает суточный счётчик — "
+                        "пожалуйста, отредактируйте ваши существующие объявления вместо создания новых"
                     )
                     category = CATEGORY_SPAM
                     log_type = "⏳ [УДАЛЕНИЕ: ЛИМИТ 2 В СУТКИ]"
                 else:
-                    self.storage.register_ad(user_id, message_id, datetime.now().timestamp(), msg_text)
+                    self.storage.register_ad(user_id, message_id, time.time(), msg_text)
                     mod_logger.info(
                         f"ACCEPTED {category} | User: {user_id} | Msg: {message_id} | Reason: {reason}"
                     )

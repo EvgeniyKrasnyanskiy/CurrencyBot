@@ -69,6 +69,33 @@ class ModerationStorage:
             self.save()
         return valid_ads
 
+    def get_next_slot_wait_seconds(
+        self,
+        user_id: int,
+        max_ads: int,
+        window_seconds: int = 86400,
+        now: Optional[float] = None
+    ) -> float:
+        """Return seconds remaining until the user's oldest counted ad expires from the window."""
+        if max_ads <= 0:
+            return 0.0
+
+        if now is None:
+            current_time = time.time()
+            valid_ads = self.get_user_recent_ads(user_id, window_seconds)
+        else:
+            current_time = now
+            uid_str = str(user_id)
+            ads = self.state["user_ads"].get(uid_str, [])
+            valid_ads = [ad for ad in ads if current_time - ad.get("timestamp", 0) < window_seconds]
+
+        if len(valid_ads) < max_ads:
+            return 0.0
+
+        timestamps = sorted(ad.get("timestamp", 0) for ad in valid_ads)
+        release_ts = timestamps[-max_ads] + window_seconds
+        return max(0.0, release_ts - current_time)
+
     def register_ad(self, user_id: int, message_id: int, timestamp: float, text: str):
         """Register a valid exchange ad for user."""
         uid_str = str(user_id)

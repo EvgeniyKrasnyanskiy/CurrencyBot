@@ -1,8 +1,11 @@
 """
 Unit tests for Exchange topic moderation classifier and logic.
 """
+import os
+import tempfile
+import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from moderation.classifier import (
     classify_message,
     CATEGORY_EXCHANGE,
@@ -10,6 +13,9 @@ from moderation.classifier import (
     CATEGORY_SPAM,
     CATEGORY_CHAT
 )
+from moderation.config import ModerationConfig
+from moderation.handler import ModerationManager, format_wait_duration
+from moderation.storage import ModerationStorage
 
 class TestModerationClassifier(unittest.TestCase):
     def _create_mock_message(self, text=None, is_sticker=False, is_photo=False, is_voice=False, reply_to=None, user_id=11111):
@@ -214,6 +220,136 @@ class TestCurrencyBotRateMessage(unittest.TestCase):
         mock_bot.send_message.assert_called_once()
         mock_bot.pin_chat_message.assert_called_once_with(-100123456, 1000001)
         self.assertEqual(bot_instance.bot_message_id, 1000001)
+
+
+class TestRateLimitWarning(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.temp_dir.name, "moderation_state.json")
+        self.storage = ModerationStorage(state_file=self.state_file)
+        self.config = ModerationConfig()
+        self.config.enabled = True
+        self.config.target_group_id = -1001254390647
+        self.config.target_thread_id = 293686
+        self.config.max_active_ads_per_user = 2
+        self.config.whitelist_users = []
+        self.manager = ModerationManager(config=self.config, storage=self.storage)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _create_update(self, text="Продам 500 USDT по 95", user_id=22222, msg_id=101, is_sticker=False):
+        msg = MagicMock()
+        msg.text = None if is_sticker else text
+        msg.caption = None
+        msg.sticker = MagicMock() if is_sticker else None
+        msg.animation = None
+        msg.voice = None
+        msg.video_note = None
+        msg.video = None
+        msg.audio = None
+        msg.document = None
+        msg.photo = []
+        msg.reply_to_message = None
+        msg.new_chat_members = None
+        msg.left_chat_member = None
+        msg.pinned_message = None
+        msg.new_chat_title = None
+        msg.new_chat_photo = None
+        msg.delete_chat_photo = None
+        msg.group_chat_created = None
+        msg.supergroup_chat_created = None
+        msg.channel_chat_created = None
+        msg.forum_topic_created = None
+        msg.forum_topic_closed = None
+        msg.forum_topic_reopened = None
+        msg.forum_topic_edited = None
+        msg.chat_id = self.config.target_group_id
+        msg.chat = MagicMock()
+        msg.chat.id = self.config.target_group_id
+        msg.message_thread_id = self.config.target_thread_id
+        msg.message_id = msg_id
+        reply_msg = MagicMock()
+        reply_msg.message_id = msg_id + 1000
+        msg.reply_text.return_value = reply_msg
+
+        user = MagicMock()
+        user.id = user_id
+        user.username = f"user_{user_id}"
+        user.full_name = f"User {user_id}"
+        msg.from_user = user
+
+        update = MagicMock()
+        update.effective_message = msg
+        update.effective_user = user
+
+        context = MagicMock()
+        context.bot = MagicMock()
+        context.bot.id = 999999
+        return update, context, msg
+
+    def test_format_wait_duration(self):
+        self.assertEqual(format_wait_duration(20), "1 мин")
+        self.assertEqual(format_wait_duration(61), "2 мин")
+        self.assertEqual(format_wait_duration(3600), "1 ч")
+        self.assertEqual(format_wait_duration(3661), "1 ч 2 мин")
+        self.assertEqual(format_wait_duration(5 * 3600 + 12 * 60), "5 ч 12 мин")
+
+    def test_get_next_slot_wait_seconds(self):
+        now = 1_700_000_000.0
+        # Under limit (1/2) -> 0.0
+        self.storage.register_ad(22222, 1, now - 3600, "ad1")
+        self.assertEqual(self.storage.get_next_slot_wait_seconds(22222, 2, now=now), 0.0)
+
+        # At limit (2/2) -> oldest active ad expires in 24h - 3600s
+        self.storage.register_ad(22222, 2, now - 100, "ad2")
+        wait_at_limit = self.storage.get_next_slot_wait_seconds(22222, 2, now=now)
+        self.assertAlmostEqual(wait_at_limit, 86400 - 3600, places=3)
+
+        # Above limit (3/2) -> timestamps[-2] determines when user drops below max_ads
+        self.storage.register_ad(22222, 3, now - 50, "ad3")
+        wait_above_limit = self.storage.get_next_slot_wait_seconds(22222, 2, now=now)
+        self.assertAlmostEqual(wait_above_limit, 86400 - 100, places=3)
+
+    def test_rate_limit_warning_shows_wait_time_and_counter_note(self):
+        now = time.time()
+        # Oldest ad posted ~18h 48m ago -> ~5h 12m remaining
+        self.storage.register_ad(22222, 10, now - (18 * 3600 + 48 * 60), "Продам 100 USDT")
+        self.storage.register_ad(22222, 11, now - 1800, "Продам 200 USDT")
+
+        update, context, msg = self._create_update(text="Продам 300 USDT", msg_id=12)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(update, context)
+
+        msg.reply_text.assert_called_once()
+        warning_text = msg.reply_text.call_args[0][0]
+        self.assertIn("через 5 ч 12 мин", warning_text)
+        self.assertIn("Удаление предыдущих сообщений не сбрасывает суточный счётчик", warning_text)
+        self.assertNotIn("..", warning_text)
+        mock_del.assert_called_once()
+
+    def test_non_limit_violation_omits_counter_note(self):
+        update, context, msg = self._create_update(msg_id=13, is_sticker=True)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(update, context)
+
+        msg.reply_text.assert_called_once()
+        warning_text = msg.reply_text.call_args[0][0]
+        self.assertNotIn("не сбрасывает суточный счётчик", warning_text)
+        mock_del.assert_called_once()
+
+        # Also test casual chat violation
+        update_chat, context_chat, msg_chat = self._create_update(text="Привет всем!", msg_id=14)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_chat, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(update_chat, context_chat)
+
+        msg_chat.reply_text.assert_called_once()
+        chat_warning_text = msg_chat.reply_text.call_args[0][0]
+        self.assertNotIn("не сбрасывает суточный счётчик", chat_warning_text)
+        mock_del_chat.assert_called_once()
 
 
 if __name__ == '__main__':
