@@ -19,7 +19,9 @@ class ModerationStorage:
             "welcome_sent": False,
             "welcome_message_id": None,
             "user_ads": {},  # {user_id_str: [{"message_id": int, "timestamp": float, "text": str}]}
-            "known_ad_message_ids": [] # list of message_ids of valid ads
+            "known_ad_message_ids": [],  # list of message_ids of valid ads
+            "bonus_slots": {},  # {user_id_str: int} extra one-off ad slots granted by admins
+            "user_directory": {}  # {username_lower: {"user_id": int, "username": str, "full_name": str}}
         }
         self.load()
 
@@ -31,6 +33,14 @@ class ModerationStorage:
             with open(self.state_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 self.state.update(data)
+                if not isinstance(self.state.get("user_ads"), dict):
+                    self.state["user_ads"] = {}
+                if not isinstance(self.state.get("known_ad_message_ids"), list):
+                    self.state["known_ad_message_ids"] = []
+                if not isinstance(self.state.get("bonus_slots"), dict):
+                    self.state["bonus_slots"] = {}
+                if not isinstance(self.state.get("user_directory"), dict):
+                    self.state["user_directory"] = {}
                 # Ensure user_ads entries are lists
                 for uid, ads in list(self.state.get("user_ads", {}).items()):
                     if isinstance(ads, dict):
@@ -96,6 +106,16 @@ class ModerationStorage:
         release_ts = timestamps[-max_ads] + window_seconds
         return max(0.0, release_ts - current_time)
 
+    def register_known_ad_id(self, message_id: int, save: bool = True):
+        """Record message_id of an approved ad without affecting user rate-limit history."""
+        known_ids = self.state.setdefault("known_ad_message_ids", [])
+        if message_id not in known_ids:
+            known_ids.append(message_id)
+            if len(known_ids) > 1000:
+                self.state["known_ad_message_ids"] = known_ids[-1000:]
+            if save:
+                self.save()
+
     def register_ad(self, user_id: int, message_id: int, timestamp: float, text: str):
         """Register a valid exchange ad for user."""
         uid_str = str(user_id)
@@ -109,10 +129,7 @@ class ModerationStorage:
         }
         self.state["user_ads"][uid_str].append(new_entry)
 
-        if message_id not in self.state["known_ad_message_ids"]:
-            self.state["known_ad_message_ids"].append(message_id)
-            if len(self.state["known_ad_message_ids"]) > 1000:
-                self.state["known_ad_message_ids"] = self.state["known_ad_message_ids"][-1000:]
+        self.register_known_ad_id(message_id, save=False)
         self.save()
 
     def update_ad_text(self, user_id: int, message_id: int, new_text: str):
@@ -127,3 +144,80 @@ class ModerationStorage:
                 break
         if updated:
             self.save()
+
+    # --- User Directory & Admin Limit Controls ---
+    def record_user(self, user_id: int, username: Optional[str] = None, full_name: Optional[str] = None):
+        """Cache user's latest username for admin lookup via @username."""
+        if not username:
+            return
+        clean_username = username.lstrip("@").strip()
+        uname_key = clean_username.lower()
+        if not uname_key:
+            return
+
+        directory = self.state.setdefault("user_directory", {})
+        desired = {
+            "user_id": user_id,
+            "username": clean_username,
+            "full_name": full_name or ""
+        }
+        stale_keys = [
+            key for key, entry in directory.items()
+            if isinstance(entry, dict) and entry.get("user_id") == user_id and key != uname_key
+        ]
+        if directory.get(uname_key) == desired and not stale_keys:
+            return
+
+        for key in stale_keys:
+            directory.pop(key, None)
+        directory[uname_key] = desired
+        self.save()
+
+    def resolve_username(self, username: str) -> Optional[Dict[str, Any]]:
+        """Look up cached user info by @username (case-insensitive)."""
+        uname_key = username.lstrip("@").strip().lower()
+        if not uname_key:
+            return None
+        entry = self.state.get("user_directory", {}).get(uname_key)
+        return entry if isinstance(entry, dict) else None
+
+    def get_bonus_slots(self, user_id: int) -> int:
+        """Get remaining one-off bonus ad slots for user."""
+        raw = self.state.get("bonus_slots", {}).get(str(user_id), 0)
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return 0
+
+    def add_bonus_slots(self, user_id: int, count: int = 1) -> int:
+        """Grant additional one-off ad slots to user and return new total."""
+        if count < 1:
+            raise ValueError("count must be at least 1")
+        uid_str = str(user_id)
+        bonus_map = self.state.setdefault("bonus_slots", {})
+        new_total = self.get_bonus_slots(user_id) + count
+        bonus_map[uid_str] = new_total
+        self.save()
+        return new_total
+
+    def consume_bonus_slot(self, user_id: int) -> bool:
+        """Consume one bonus ad slot if available."""
+        current = self.get_bonus_slots(user_id)
+        if current <= 0:
+            return False
+        uid_str = str(user_id)
+        bonus_map = self.state.setdefault("bonus_slots", {})
+        remaining = current - 1
+        if remaining > 0:
+            bonus_map[uid_str] = remaining
+        else:
+            bonus_map.pop(uid_str, None)
+        self.save()
+        return True
+
+    def reset_user_ads(self, user_id: int) -> int:
+        """Clear user's 24h ad counter and return number of cleared active records."""
+        cleared_count = len(self.get_user_recent_ads(user_id))
+        self.state.setdefault("user_ads", {})[str(user_id)] = []
+        self.save()
+        return cleared_count

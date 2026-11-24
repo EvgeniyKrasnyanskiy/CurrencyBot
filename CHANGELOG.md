@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased] - 2026-10-26
 
 ### Added
+- **Rate-Limit Countdown & Admin Limit Controls**:
+  - Added exact remaining wait time calculation (`get_next_slot_wait_seconds`, `format_wait_duration`) to rate-limit warnings so users know when their next ad slot opens.
+  - Clarified in rate-limit warning messages that deleting previous announcements does not reset the 24-hour counter.
+  - Added admin-only commands `/reset_limit` (clears a user's 24h ad counter) and `/add_limit` (grants 1–10 one-off bonus ad slots without altering the 24h schedule), supporting reply, `@username` (via cached `user_directory` and `users.json`), `text_mention`, and numeric `user_id`, with channel logging and 15-second auto-cleanup in the Exchange topic.
+  - Added unit tests in `tests/test_moderation.py` covering wait-time calculation, warning text rules, bonus slot consumption, and admin target resolution.
 - **Cyrillic & Slang Crypto Recognition**:
   - Expanded `RE_CRYPTO` in `moderation/classifier.py` with Cyrillic transliterations and slang for top 10-20 cryptocurrencies:
     - USDT / Stables: `юсдт`, `усдт`, `тизер`, `юсдс`, `усдс`, `ст[еэ]йбл`

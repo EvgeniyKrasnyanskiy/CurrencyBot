@@ -286,6 +286,8 @@ class CurrencyBot:
         admin_filter = Filters.user(user_id=self.config['admins'])
         dp.add_handler(CommandHandler('users', self.cmd_users, filters=admin_filter))
         dp.add_handler(CommandHandler('post_rules', self.cmd_post_rules, filters=admin_filter))
+        dp.add_handler(CommandHandler('reset_limit', self.cmd_reset_limit, filters=admin_filter))
+        dp.add_handler(CommandHandler('add_limit', self.cmd_add_limit, filters=admin_filter))
 
         # Moderation handlers (group 1 so they don't interfere with command handling)
         dp.add_handler(
@@ -346,7 +348,17 @@ class CurrencyBot:
         update.message.reply_text(text, parse_mode="Markdown", reply_markup=kb, disable_web_page_preview=True)
 
     def cmd_help(self, update: Update, context: CallbackContext):
-        update.message.reply_text("/get_rate — курс\n/start — старт")
+        text = "/get_rate — курс\n/start — старт"
+        user = update.effective_user
+        if user and user.id in self.config['admins']:
+            text += (
+                "\n\nКоманды администратора:\n"
+                "/reset_limit [@username|id|reply] — сбросить суточный лимит\n"
+                "/add_limit [@username|id|reply] [N] — добавить доп. объявления\n"
+                "/post_rules — опубликовать правила\n"
+                "/users — число пользователей"
+            )
+        update.message.reply_text(text)
 
     def cmd_users(self, update: Update, context: CallbackContext):
         update.message.reply_text(f"Пользователей: {len(self.users)}")
@@ -357,6 +369,12 @@ class CurrencyBot:
             update.message.reply_text("✅ Правила успешно опубликованы в топике «Обмен».")
         else:
             update.message.reply_text("⚠️ Ошибка публикации правил. Проверьте logs/moderation.log")
+
+    def cmd_reset_limit(self, update: Update, context: CallbackContext):
+        self.moderation.handle_reset_limit(update, context, fallback_users=self.users)
+
+    def cmd_add_limit(self, update: Update, context: CallbackContext):
+        self.moderation.handle_add_limit(update, context, fallback_users=self.users)
 
     def _send_and_pin_rate_message(self, bot, text, kb):
         """Send a new rates message to the channel/topic, pin it, and persist state."""

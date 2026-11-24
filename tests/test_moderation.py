@@ -222,6 +222,76 @@ class TestCurrencyBotRateMessage(unittest.TestCase):
         self.assertEqual(bot_instance.bot_message_id, 1000001)
 
 
+def _create_moderation_update(
+    config,
+    text="Продам 500 USDT по 95",
+    user_id=22222,
+    username=None,
+    full_name=None,
+    msg_id=101,
+    is_sticker=False,
+    chat_id=None,
+    thread_id=None,
+    reply_to=None,
+    args=None,
+    entities=None
+):
+    target_chat_id = config.target_group_id if chat_id is None else chat_id
+    target_thread_id = config.target_thread_id if thread_id is None and chat_id is None else thread_id
+
+    msg = MagicMock()
+    msg.text = None if is_sticker else text
+    msg.caption = None
+    msg.sticker = MagicMock() if is_sticker else None
+    msg.animation = None
+    msg.voice = None
+    msg.video_note = None
+    msg.video = None
+    msg.audio = None
+    msg.document = None
+    msg.photo = []
+    msg.reply_to_message = reply_to
+    msg.entities = entities if entities is not None else []
+    msg.new_chat_members = None
+    msg.left_chat_member = None
+    msg.pinned_message = None
+    msg.new_chat_title = None
+    msg.new_chat_photo = None
+    msg.delete_chat_photo = None
+    msg.group_chat_created = None
+    msg.supergroup_chat_created = None
+    msg.channel_chat_created = None
+    msg.forum_topic_created = None
+    msg.forum_topic_closed = None
+    msg.forum_topic_reopened = None
+    msg.forum_topic_edited = None
+    msg.chat_id = target_chat_id
+    msg.chat = MagicMock()
+    msg.chat.id = target_chat_id
+    msg.message_thread_id = target_thread_id
+    msg.message_id = msg_id
+    reply_msg = MagicMock()
+    reply_msg.message_id = msg_id + 1000
+    msg.reply_text.return_value = reply_msg
+
+    user = MagicMock()
+    user.id = user_id
+    user.username = username if username is not None else f"user_{user_id}"
+    user.full_name = full_name if full_name is not None else f"User {user_id}"
+    user.is_bot = False
+    msg.from_user = user
+
+    update = MagicMock()
+    update.effective_message = msg
+    update.effective_user = user
+
+    context = MagicMock()
+    context.bot = MagicMock()
+    context.bot.id = 999999
+    context.args = args if args is not None else []
+    return update, context, msg
+
+
 class TestRateLimitWarning(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -239,54 +309,13 @@ class TestRateLimitWarning(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def _create_update(self, text="Продам 500 USDT по 95", user_id=22222, msg_id=101, is_sticker=False):
-        msg = MagicMock()
-        msg.text = None if is_sticker else text
-        msg.caption = None
-        msg.sticker = MagicMock() if is_sticker else None
-        msg.animation = None
-        msg.voice = None
-        msg.video_note = None
-        msg.video = None
-        msg.audio = None
-        msg.document = None
-        msg.photo = []
-        msg.reply_to_message = None
-        msg.new_chat_members = None
-        msg.left_chat_member = None
-        msg.pinned_message = None
-        msg.new_chat_title = None
-        msg.new_chat_photo = None
-        msg.delete_chat_photo = None
-        msg.group_chat_created = None
-        msg.supergroup_chat_created = None
-        msg.channel_chat_created = None
-        msg.forum_topic_created = None
-        msg.forum_topic_closed = None
-        msg.forum_topic_reopened = None
-        msg.forum_topic_edited = None
-        msg.chat_id = self.config.target_group_id
-        msg.chat = MagicMock()
-        msg.chat.id = self.config.target_group_id
-        msg.message_thread_id = self.config.target_thread_id
-        msg.message_id = msg_id
-        reply_msg = MagicMock()
-        reply_msg.message_id = msg_id + 1000
-        msg.reply_text.return_value = reply_msg
-
-        user = MagicMock()
-        user.id = user_id
-        user.username = f"user_{user_id}"
-        user.full_name = f"User {user_id}"
-        msg.from_user = user
-
-        update = MagicMock()
-        update.effective_message = msg
-        update.effective_user = user
-
-        context = MagicMock()
-        context.bot = MagicMock()
-        context.bot.id = 999999
-        return update, context, msg
+        return _create_moderation_update(
+            self.config,
+            text=text,
+            user_id=user_id,
+            msg_id=msg_id,
+            is_sticker=is_sticker
+        )
 
     def test_format_wait_duration(self):
         self.assertEqual(format_wait_duration(20), "1 мин")
@@ -350,6 +379,275 @@ class TestRateLimitWarning(unittest.TestCase):
         chat_warning_text = msg_chat.reply_text.call_args[0][0]
         self.assertNotIn("не сбрасывает суточный счётчик", chat_warning_text)
         mock_del_chat.assert_called_once()
+
+
+class TestAdminLimitCommands(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.temp_dir.name, "moderation_state.json")
+        self.storage = ModerationStorage(state_file=self.state_file)
+        self.config = ModerationConfig()
+        self.config.enabled = True
+        self.config.target_group_id = -1001254390647
+        self.config.target_thread_id = 293686
+        self.config.max_active_ads_per_user = 2
+        self.config.whitelist_users = [100001]
+        self.manager = ModerationManager(config=self.config, storage=self.storage)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _create_reply_message(self, user_id=33333, username="alice", full_name="Alice", msg_id=500, is_topic_root=False):
+        reply = MagicMock()
+        reply.message_id = msg_id
+        reply.forum_topic_created = MagicMock() if is_topic_root else None
+        reply.from_user = MagicMock()
+        reply.from_user.id = user_id
+        reply.from_user.username = username
+        reply.from_user.full_name = full_name
+        reply.from_user.is_bot = False
+        return reply
+
+    def test_reset_user_ads_allows_immediate_repost(self):
+        now = time.time()
+        self.storage.register_ad(33333, 1, now - 1000, "Продам 100 USDT")
+        self.storage.register_ad(33333, 2, now - 500, "Продам 200 USDT")
+
+        cleared = self.storage.reset_user_ads(33333)
+        self.assertEqual(cleared, 2)
+
+        update, context, msg = _create_moderation_update(self.config, text="Продам 300 USDT", user_id=33333, msg_id=3)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(update, context)
+
+        msg.reply_text.assert_not_called()
+        mock_del.assert_not_called()
+        self.assertEqual(len(self.storage.get_user_recent_ads(33333)), 1)
+
+    def test_bonus_slots_at_limit_and_from_zero(self):
+        # Case 1: User already at 2/2 limit gets +1 bonus slot
+        now = time.time()
+        self.storage.register_ad(33333, 1, now - 1000, "Продам 100 USDT")
+        self.storage.register_ad(33333, 2, now - 500, "Продам 200 USDT")
+        self.assertEqual(self.storage.add_bonus_slots(33333, 1), 1)
+
+        # 3rd ad uses bonus slot without modifying user_ads
+        u3, ctx3, msg3 = _create_moderation_update(self.config, text="Продам 300 USDT", user_id=33333, msg_id=3)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del3, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(u3, ctx3)
+
+        msg3.reply_text.assert_not_called()
+        mock_del3.assert_not_called()
+        self.assertEqual(self.storage.get_bonus_slots(33333), 0)
+        self.assertEqual(len(self.storage.get_user_recent_ads(33333)), 2)
+
+        # 4th ad is blocked with original wait timer
+        u4, ctx4, msg4 = _create_moderation_update(self.config, text="Продам 400 USDT", user_id=33333, msg_id=4)
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del4, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(u4, ctx4)
+
+        msg4.reply_text.assert_called_once()
+        self.assertIn("через 23 ч 4", msg4.reply_text.call_args[0][0])
+        mock_del4.assert_called_once()
+
+        # Case 2: User at 0/2 gets +1 bonus slot -> 3 ads allowed, 4th blocked
+        self.assertEqual(self.storage.add_bonus_slots(44444, 1), 1)
+        for idx, msg_id in enumerate([10, 11, 12], start=1):
+            u, ctx, msg = _create_moderation_update(
+                self.config,
+                text=f"Куплю {idx * 100} USDT",
+                user_id=44444,
+                msg_id=msg_id
+            )
+            with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+                 patch.object(self.manager, "send_log_to_channel"):
+                self.manager.handle_message(u, ctx)
+            msg.reply_text.assert_not_called()
+            mock_del.assert_not_called()
+
+        u_block, ctx_block, msg_block = _create_moderation_update(
+            self.config, text="Куплю 400 USDT", user_id=44444, msg_id=13
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_block, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(u_block, ctx_block)
+        msg_block.reply_text.assert_called_once()
+        mock_del_block.assert_called_once()
+
+    def test_record_user_and_resolve_username(self):
+        self.storage.record_user(55555, "@CryptoTrader", "Crypto Trader")
+        resolved = self.storage.resolve_username("cryptotrader")
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["user_id"], 55555)
+
+        # Username change replaces stale key
+        self.storage.record_user(55555, "NewHandle", "Crypto Trader")
+        self.assertIsNone(self.storage.resolve_username("@cryptotrader"))
+        self.assertEqual(self.storage.resolve_username("@newhandle")["user_id"], 55555)
+
+    def test_admin_commands_by_reply_and_topic_cleanup(self):
+        self.storage.register_ad(33333, 1, time.time() - 100, "Продам 100 USDT")
+        reply = self._create_reply_message(user_id=33333, username="alice", full_name="Alice")
+
+        # /add_limit 2 in reply inside topic -> adds +2 and schedules 15s cleanup
+        u_add, ctx_add, msg_add = _create_moderation_update(
+            self.config,
+            text="/add_limit 2",
+            user_id=100001,
+            msg_id=200,
+            reply_to=reply,
+            args=["2"]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_add_limit(u_add, ctx_add)
+
+        self.assertEqual(self.storage.get_bonus_slots(33333), 2)
+        self.assertIn("+2", msg_add.reply_text.call_args[0][0])
+        mock_del.assert_called_once_with(
+            ctx_add.bot,
+            self.config.target_group_id,
+            200,
+            1200,
+            15
+        )
+
+        # /reset_limit in reply inside topic -> clears ads and schedules 15s cleanup
+        u_rst, ctx_rst, msg_rst = _create_moderation_update(
+            self.config,
+            text="/reset_limit",
+            user_id=100001,
+            msg_id=201,
+            reply_to=reply,
+            args=[]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_rst, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_reset_limit(u_rst, ctx_rst)
+
+        self.assertEqual(self.storage.get_user_recent_ads(33333), [])
+        self.assertIn("сброшен", msg_rst.reply_text.call_args[0][0])
+        mock_del_rst.assert_called_once_with(
+            ctx_rst.bot,
+            self.config.target_group_id,
+            201,
+            1201,
+            15
+        )
+
+    def test_topic_root_reply_ignored_and_username_resolved(self):
+        # Message in forum topic automatically carries topic root reply_to_message
+        topic_root = self._create_reply_message(
+            user_id=777777,
+            username="topic_creator",
+            full_name="Topic Creator",
+            msg_id=self.config.target_thread_id,
+            is_topic_root=True
+        )
+        self.storage.record_user(66666, "bob_ex", "Bob")
+        self.storage.register_ad(66666, 50, time.time() - 50, "Продам 500 USDT")
+
+        u, ctx, msg = _create_moderation_update(
+            self.config,
+            text="/reset_limit @bob_ex",
+            user_id=100001,
+            msg_id=202,
+            reply_to=topic_root,
+            args=["@bob_ex"]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_reset_limit(u, ctx)
+
+        self.assertEqual(self.storage.get_user_recent_ads(66666), [])
+        self.assertEqual(len(self.storage.get_user_recent_ads(777777)), 0)
+        self.assertIn("66666", msg.reply_text.call_args[0][0])
+        mock_del.assert_called_once()
+
+        # Fallback users.json lookup in DM (no delayed deletion)
+        fallback_users = {"77777": {"username": "dm_user"}}
+        self.storage.register_ad(77777, 51, time.time() - 50, "Куплю 100 USDT")
+        u_dm, ctx_dm, msg_dm = _create_moderation_update(
+            self.config,
+            text="/reset_limit @dm_user",
+            user_id=100001,
+            msg_id=203,
+            chat_id=100001,
+            thread_id=None,
+            args=["@dm_user"]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_dm, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_reset_limit(u_dm, ctx_dm, fallback_users=fallback_users)
+
+        self.assertEqual(self.storage.get_user_recent_ads(77777), [])
+        self.assertIn("77777", msg_dm.reply_text.call_args[0][0])
+        mock_del_dm.assert_not_called()
+
+    def test_numeric_id_text_mention_and_unknown_username_in_dm(self):
+        # Numeric user_id from DM
+        u_id, ctx_id, msg_id_reply = _create_moderation_update(
+            self.config,
+            text="/add_limit 88888 3",
+            user_id=100001,
+            msg_id=301,
+            chat_id=100001,
+            thread_id=None,
+            args=["88888", "3"]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_id, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_add_limit(u_id, ctx_id)
+        self.assertEqual(self.storage.get_bonus_slots(88888), 3)
+        mock_del_id.assert_not_called()
+
+        # text_mention entity for user without @username
+        mentioned_user = MagicMock()
+        mentioned_user.id = 88889
+        mentioned_user.username = None
+        mentioned_user.full_name = "Ivan Petrov"
+        mention_entity = MagicMock()
+        mention_entity.type = "text_mention"
+        mention_entity.user = mentioned_user
+        mention_entity.offset = 11
+        mention_entity.length = 11
+
+        u_mention, ctx_mention, msg_mention = _create_moderation_update(
+            self.config,
+            text="/add_limit Ivan Petrov 2",
+            user_id=100001,
+            msg_id=302,
+            chat_id=100001,
+            thread_id=None,
+            args=["Ivan", "Petrov", "2"],
+            entities=[mention_entity]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion"), \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_add_limit(u_mention, ctx_mention)
+        self.assertEqual(self.storage.get_bonus_slots(88889), 2)
+        self.assertIn("Ivan Petrov", msg_mention.reply_text.call_args[0][0])
+
+        # Unknown @username -> informative Russian error
+        u_unk, ctx_unk, msg_unk = _create_moderation_update(
+            self.config,
+            text="/reset_limit @nobody_here",
+            user_id=100001,
+            msg_id=303,
+            chat_id=100001,
+            thread_id=None,
+            args=["@nobody_here"]
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del_unk, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_reset_limit(u_unk, ctx_unk)
+        err_text = msg_unk.reply_text.call_args[0][0]
+        self.assertIn("Не удалось найти пользователя", err_text)
+        self.assertIn("user_id", err_text)
+        mock_del_unk.assert_not_called()
 
 
 if __name__ == '__main__':
