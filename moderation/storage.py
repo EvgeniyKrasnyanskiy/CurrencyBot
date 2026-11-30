@@ -55,6 +55,7 @@ class ModerationStorage:
             "user_directory": {},  # {username_lower: {"user_id": int, "username": str, "full_name": str}}
             "advertisers": [],  # list of advertiser dicts
             "advertiser_next_id": 1,
+            "saved_topics": {},  # {thread_id_str: title}
         }
         self.load()
 
@@ -77,6 +78,8 @@ class ModerationStorage:
                         self.state["user_directory"] = {}
                     if not isinstance(self.state.get("advertisers"), list):
                         self.state["advertisers"] = []
+                    if not isinstance(self.state.get("saved_topics"), dict):
+                        self.state["saved_topics"] = {}
                     max_id = max(
                         (int(item.get("id", 0)) for item in self.state["advertisers"] if isinstance(item, dict)),
                         default=0,
@@ -468,3 +471,32 @@ class ModerationStorage:
                 self.save()
 
         return {"warn_3d": warn_3d, "expired": expired}
+
+    # --- Saved Forum Topics (for /post announcements) ---
+    def get_saved_topics(self) -> Dict[int, str]:
+        """Return {thread_id: title} for custom saved forum topics."""
+        with self._lock:
+            result: Dict[int, str] = {}
+            for k, v in self.state.get("saved_topics", {}).items():
+                try:
+                    result[int(k)] = str(v)
+                except (TypeError, ValueError):
+                    continue
+            return result
+
+    def save_topic(self, thread_id: int, title: str):
+        """Save or update a named forum topic for quick selection in /post."""
+        clean_title = (title or "").strip()[:40] or f"Топик #{thread_id}"
+        with self._lock:
+            self.state.setdefault("saved_topics", {})[str(int(thread_id))] = clean_title
+            self.save()
+
+    def delete_topic(self, thread_id: int) -> bool:
+        """Remove a saved forum topic by thread_id."""
+        with self._lock:
+            topics = self.state.setdefault("saved_topics", {})
+            if str(int(thread_id)) in topics:
+                topics.pop(str(int(thread_id)), None)
+                self.save()
+                return True
+            return False

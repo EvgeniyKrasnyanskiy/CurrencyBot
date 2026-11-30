@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased] - 2026-10-26
 
 ### Added
+- **Admin Announcements on Behalf of Bot (`/post`)**:
+  - Added admin DM wizard `/post` (`moderation/announce_ui.py`) allowing admins to publish formatted text or media announcements on behalf of the bot into any forum topic (`Общее`, `Обмен`, saved custom topics, or any topic by ID / Telegram message link).
+  - Added preview/confirmation step with `[✅ Отправить]`, `[📌 Отправить и закрепить]`, and `[❌ Отмена]`, saved topic persistence in `ModerationStorage`, log-channel audit (`📣 [АДМИН: АНОНС ОТ БОТА]`), and `/help` documentation.
 - **Advertisers Management System (`/ads`)**:
   - Added dedicated `advertisers` list in `ModerationStorage` (`data/moderation_state.json`) with thread-safe persistence (`RLock`), supporting flexible registration by `@username`, `user_id`, or both, expiration date (or permanent), `active`/`paused` status, `notified_3d` flag, and optional note.
   - Added automatic `user_id` binding on an advertiser's first message in the moderated topic when registered by `@username`, so username changes do not revoke access.

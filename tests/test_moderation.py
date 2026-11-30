@@ -761,5 +761,87 @@ class TestAdvertisersSystem(unittest.TestCase):
         self.assertFalse(extended["notified_3d"])
 
 
+class TestAnnounceUI(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.temp_dir.name, "moderation_state.json")
+        self.storage = ModerationStorage(state_file=self.state_file)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_parse_topic_input_variants(self):
+        from moderation.announce_ui import parse_topic_input
+
+        self.assertEqual(parse_topic_input("55"), (55, None, None))
+        self.assertEqual(parse_topic_input("55 Новости"), (55, "Новости", None))
+        self.assertEqual(
+            parse_topic_input("https://t.me/c/1234567890/77"),
+            (77, None, None),
+        )
+        self.assertEqual(
+            parse_topic_input("https://t.me/c/1234567890/77/999 Анонсы"),
+            (77, "Анонсы", None),
+        )
+        self.assertEqual(
+            parse_topic_input("https://t.me/my_crypto_group/12/345"),
+            (12, None, None),
+        )
+        tid, _, err = parse_topic_input("not_a_topic")
+        self.assertIsNone(tid)
+        self.assertIsNotNone(err)
+
+    def test_saved_topics_and_confirm_publish_with_pin(self):
+        from moderation.announce_ui import AnnounceUI, CONFIRM_POST, ConversationHandler
+
+        self.storage.save_topic(77, "Новости")
+        self.assertEqual(self.storage.get_saved_topics(), {77: "Новости"})
+
+        log_mock = MagicMock()
+        ui = AnnounceUI(
+            storage=self.storage,
+            target_chat_id=-1001234567890,
+            exchange_topic_id=42,
+            admin_ids=[100001],
+            log_callback=log_mock,
+        )
+
+        # Simulate step 3: confirm & publish with pin
+        update = MagicMock()
+        update.effective_user.id = 100001
+        update.effective_user.full_name = "Admin"
+        update.effective_user.username = "admin"
+        update.effective_chat.type = "private"
+        update.callback_query.data = "post:send:1"
+
+        context = MagicMock()
+        context.user_data = {
+            "post_draft": {
+                "thread_id": 77,
+                "topic_label": "📌 Новости (#77)",
+                "from_chat_id": 100001,
+                "src_message_id": 500,
+                "preview_text": "Важный анонс!",
+            }
+        }
+        copied_result = MagicMock()
+        copied_result.message_id = 888
+        context.bot.copy_message.return_value = copied_result
+
+        state = ui.confirm_send(update, context)
+        self.assertEqual(state, ConversationHandler.END)
+        context.bot.copy_message.assert_called_once_with(
+            chat_id=-1001234567890,
+            from_chat_id=100001,
+            message_id=500,
+            message_thread_id=77,
+        )
+        context.bot.pin_chat_message.assert_called_once_with(
+            chat_id=-1001234567890,
+            message_id=888,
+        )
+        log_mock.assert_called_once()
+
+
 if __name__ == '__main__':
     unittest.main()

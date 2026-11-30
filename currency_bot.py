@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode
 from telegram.ext import Updater, CommandHandler, CallbackContext, Filters, MessageHandler
 from telegram.error import NetworkError, RetryAfter, TimedOut
-from moderation import ModerationManager, AdvertisersUI
+from moderation import ModerationManager, AdvertisersUI, AnnounceUI
 
 load_dotenv()
 
@@ -275,6 +275,13 @@ class CurrencyBot:
             storage=self.moderation.storage,
             admin_ids=self.config['admins'],
         )
+        self.announce_ui = AnnounceUI(
+            storage=self.moderation.storage,
+            target_chat_id=self.moderation.config.target_group_id or self.config['channel_id'],
+            exchange_topic_id=self.moderation.config.target_thread_id or self.config['topic_id'],
+            admin_ids=self.config['admins'],
+            log_callback=self.moderation.send_log_to_channel,
+        )
         
         self._build_updater()
 
@@ -293,8 +300,9 @@ class CurrencyBot:
         dp.add_handler(CommandHandler('reset_limit', self.cmd_reset_limit, filters=admin_filter))
         dp.add_handler(CommandHandler('add_limit', self.cmd_add_limit, filters=admin_filter))
 
-        # Advertisers admin UI (/ads in DM)
+        # Advertisers & Announcement admin UIs (/ads, /post in DM)
         self.advertisers_ui.register_handlers(dp)
+        self.announce_ui.register_handlers(dp)
 
         # Moderation handlers (group 1 so they don't interfere with command handling)
         dp.add_handler(
@@ -361,6 +369,7 @@ class CurrencyBot:
             text += (
                 "\n\nКоманды администратора:\n"
                 "/ads — управление рекламодателями (в ЛС)\n"
+                "/post — отправить анонс от имени бота (в ЛС)\n"
                 "/reset_limit [@username|id|reply] — сбросить суточный лимит\n"
                 "/add_limit [@username|id|reply] [N] — добавить доп. объявления\n"
                 "/post_rules — опубликовать правила\n"
