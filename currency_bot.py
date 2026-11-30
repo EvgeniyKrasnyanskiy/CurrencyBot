@@ -360,6 +360,7 @@ class CurrencyBot:
         if user and user.id in self.config['admins']:
             text += (
                 "\n\nКоманды администратора:\n"
+                "/ads — управление рекламодателями (в ЛС)\n"
                 "/reset_limit [@username|id|reply] — сбросить суточный лимит\n"
                 "/add_limit [@username|id|reply] [N] — добавить доп. объявления\n"
                 "/post_rules — опубликовать правила\n"
