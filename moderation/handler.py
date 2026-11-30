@@ -239,6 +239,30 @@ class ModerationManager:
         if self.config.is_user_exempt(user.id):
             return
 
+        # 2.5 Check active paid advertisers (auto-binds user_id on first post by @username)
+        advertiser = self.storage.find_active_advertiser(
+            user.id,
+            getattr(user, "username", None)
+        )
+        if advertiser is not None:
+            user_title = user.full_name or user.username or str(user.id)
+            msg_text = (message.text or message.caption or "")
+            note_info = f" ({advertiser['note']})" if advertiser.get("note") else ""
+            mod_logger.info(
+                f"ACCEPTED ADVERTISER #{advertiser['id']} | User: {user.id} | Msg: {message.message_id}"
+            )
+            self.send_log_to_channel(
+                context.bot,
+                log_type="📢 [РЕКЛАМОДАТЕЛЬ]",
+                user_title=user_title,
+                user_id=user.id,
+                category="ADVERTISER",
+                reason=f"Активный рекламодатель #{advertiser['id']}{note_info}",
+                text=msg_text,
+                action="ОДОБРЕНО (РЕКЛАМА)"
+            )
+            return
+
         # 3. Classify message
         category, reason = classify_message(
             message,

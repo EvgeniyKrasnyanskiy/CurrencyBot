@@ -16,7 +16,7 @@ from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ParseMode
 from telegram.ext import Updater, CommandHandler, CallbackContext, Filters, MessageHandler
 from telegram.error import NetworkError, RetryAfter, TimedOut
-from moderation import ModerationManager
+from moderation import ModerationManager, AdvertisersUI
 
 load_dotenv()
 
@@ -271,6 +271,10 @@ class CurrencyBot:
         self.history_r, self.history_c = load_rates_history()
         self.sent_alerts = {}
         self.moderation = ModerationManager()
+        self.advertisers_ui = AdvertisersUI(
+            storage=self.moderation.storage,
+            admin_ids=self.config['admins'],
+        )
         
         self._build_updater()
 
@@ -288,6 +292,9 @@ class CurrencyBot:
         dp.add_handler(CommandHandler('post_rules', self.cmd_post_rules, filters=admin_filter))
         dp.add_handler(CommandHandler('reset_limit', self.cmd_reset_limit, filters=admin_filter))
         dp.add_handler(CommandHandler('add_limit', self.cmd_add_limit, filters=admin_filter))
+
+        # Advertisers admin UI (/ads in DM)
+        self.advertisers_ui.register_handlers(dp)
 
         # Moderation handlers (group 1 so they don't interfere with command handling)
         dp.add_handler(
@@ -582,8 +589,19 @@ class CurrencyBot:
         # Post rules in background after polling is initialized
         threading.Thread(target=self._delayed_welcome_rules, daemon=True).start()
         threading.Thread(target=self.periodic_update, daemon=True).start()
+        threading.Thread(target=self.periodic_advertisers_check, daemon=True).start()
         self.updater.start_polling()
         self.updater.idle()
+
+    def periodic_advertisers_check(self):
+        """Hourly background check for advertiser expiration warnings and auto-pause."""
+        time.sleep(30)
+        while True:
+            try:
+                self.advertisers_ui.check_and_notify_expirations(self.updater.bot)
+            except Exception as e:
+                logger.error(f"Ошибка в проверке сроков рекламодателей: {e}")
+            time.sleep(3600)
 
 
 active_bot_instance: Optional[CurrencyBot] = None

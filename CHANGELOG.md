@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased] - 2026-10-26
 
 ### Added
+- **Advertisers Management System (`/ads`)**:
+  - Added dedicated `advertisers` list in `ModerationStorage` (`data/moderation_state.json`) with thread-safe persistence (`RLock`), supporting flexible registration by `@username`, `user_id`, or both, expiration date (or permanent), `active`/`paused` status, `notified_3d` flag, and optional note.
+  - Added automatic `user_id` binding on an advertiser's first message in the moderated topic when registered by `@username`, so username changes do not revoke access.
+  - Integrated active advertiser check into `ModerationManager.handle_message` (separate from `ADMINS` / moderator privileges) with `📢 [РЕКЛАМОДАТЕЛЬ]` log-channel reporting.
+  - Added admin DM interface `/ads` (`moderation/advertisers_ui.py`) with inline list, advertiser cards (pause/activate, +7/+14/+30d extension, delete), and 3-step `ConversationHandler` wizard for adding new advertisers.
+  - Added hourly background expiration checker sending 3-day warnings and auto-pause expiration notifications with quick action buttons to admins in DM.
+  - Added unit tests in `tests/test_moderation.py` covering auto-binding, pause/expiration enforcement, notifications, and subscription extension.
 - **Rate-Limit Countdown & Admin Limit Controls**:
   - Added exact remaining wait time calculation (`get_next_slot_wait_seconds`, `format_wait_duration`) to rate-limit warnings so users know when their next ad slot opens.
   - Clarified in rate-limit warning messages that deleting previous announcements does not reset the 24-hour counter.

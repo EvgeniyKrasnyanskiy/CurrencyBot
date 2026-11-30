@@ -650,5 +650,116 @@ class TestAdminLimitCommands(unittest.TestCase):
         mock_del_unk.assert_not_called()
 
 
+class TestAdvertisersSystem(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.state_file = os.path.join(self.temp_dir.name, "moderation_state.json")
+        self.storage = ModerationStorage(state_file=self.state_file)
+        self.config = ModerationConfig()
+        self.config.enabled = True
+        self.config.target_group_id = -1001234567890
+        self.config.target_thread_id = 42
+        self.config.whitelist_users = [100001]
+        self.manager = ModerationManager(config=self.config, storage=self.storage)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_add_by_username_auto_binds_user_id_and_bypasses_link_filter(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        adv = self.storage.add_advertiser(username="@Hermes_Promo", days=30, note="Hermes, 30 USDT", now=now)
+        self.assertIsNone(adv["user_id"])
+        self.assertEqual(adv["username"], "hermes_promo")
+        self.assertEqual(adv["status"], "active")
+
+        # Post with invite link in Exchange topic should be allowed & bind user_id
+        u, ctx, msg = _create_moderation_update(
+            self.config,
+            text="Заходите в наш канал https://t.me/+secretInvite123",
+            user_id=555001,
+            username="Hermes_Promo",
+            msg_id=901,
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel") as mock_log:
+            self.manager.handle_message(u, ctx)
+
+        mock_del.assert_not_called()
+        msg.reply_text.assert_not_called()
+        mock_log.assert_called_once()
+        self.assertEqual(mock_log.call_args[1]["category"], "ADVERTISER")
+
+        # user_id is now bound permanently, so even after username change they remain matched
+        updated = self.storage.get_advertiser(adv["id"])
+        self.assertEqual(updated["user_id"], 555001)
+        active_after_rename = self.storage.find_active_advertiser(555001, username="new_nick")
+        self.assertIsNotNone(active_after_rename)
+        self.assertEqual(active_after_rename["username"], "new_nick")
+
+    def test_paused_and_expired_advertiser_blocked_by_antispam(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        adv = self.storage.add_advertiser(user_id=555002, days=7, note="Test", now=now)
+        self.storage.toggle_advertiser_status(adv["id"], now=now)
+        self.assertEqual(self.storage.get_advertiser(adv["id"])["status"], "paused")
+
+        # Paused advertiser posting invite link gets moderated like regular user
+        u, ctx, msg = _create_moderation_update(
+            self.config,
+            text="Подписывайтесь https://t.me/+invite999",
+            user_id=555002,
+            msg_id=902,
+        )
+        with patch.object(self.manager, "schedule_delayed_deletion") as mock_del, \
+             patch.object(self.manager, "send_log_to_channel"):
+            self.manager.handle_message(u, ctx)
+
+        mock_del.assert_called_once()
+        msg.reply_text.assert_called_once()
+
+        # Re-activate and test expiration
+        self.storage.toggle_advertiser_status(adv["id"], now=now)
+        self.assertIsNone(self.storage.find_active_advertiser(555002, now=now + timedelta(days=8)))
+
+    def test_expiration_warnings_auto_pause_and_extend(self):
+        from datetime import datetime, timedelta, timezone
+        from moderation.advertisers_ui import AdvertisersUI
+
+        base = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+        adv = self.storage.add_advertiser(username="promo_user", days=10, note="10d pack", now=base)
+        ui = AdvertisersUI(storage=self.storage, admin_ids=[100001])
+        bot = MagicMock()
+
+        # Day 5: no notifications yet
+        res_early = ui.check_and_notify_expirations(bot, now=base + timedelta(days=5))
+        self.assertEqual(res_early["warn_3d"], [])
+        self.assertEqual(res_early["expired"], [])
+        bot.send_message.assert_not_called()
+
+        # Day 8 (2 days left): 3-day warning sent once
+        res_warn = ui.check_and_notify_expirations(bot, now=base + timedelta(days=8))
+        self.assertEqual(len(res_warn["warn_3d"]), 1)
+        self.assertEqual(bot.send_message.call_count, 1)
+        self.assertIn("Через 3 дня", bot.send_message.call_args[1]["text"])
+
+        # Repeat check on Day 8: not sent again
+        res_warn_repeat = ui.check_and_notify_expirations(bot, now=base + timedelta(days=8, hours=1))
+        self.assertEqual(res_warn_repeat["warn_3d"], [])
+        self.assertEqual(bot.send_message.call_count, 1)
+
+        # Day 10: expired -> auto-paused + expiration notification sent
+        res_exp = ui.check_and_notify_expirations(bot, now=base + timedelta(days=10))
+        self.assertEqual(len(res_exp["expired"]), 1)
+        self.assertEqual(self.storage.get_advertiser(adv["id"])["status"], "paused")
+        self.assertEqual(bot.send_message.call_count, 2)
+        self.assertIn("истёк", bot.send_message.call_args[1]["text"])
+
+        # Extending reactivates and resets notified_3d
+        extended = self.storage.extend_advertiser(adv["id"], days=30, now=base + timedelta(days=10))
+        self.assertEqual(extended["status"], "active")
+        self.assertFalse(extended["notified_3d"])
+
+
 if __name__ == '__main__':
     unittest.main()
